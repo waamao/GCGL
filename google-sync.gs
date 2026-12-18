@@ -1,4 +1,4 @@
-// Version: 4.8
+// Version: 5.4
 
 const GCGL_CONFIG = Object.freeze({
   schemaVersion: 1,
@@ -45,6 +45,7 @@ const GCGL_CONFIG = Object.freeze({
   materialPriceKeyHeader: "__material_price_key",
   materialCatalogIdHeader: "__material_catalog_id",
   materialSiteNameHeader: "__material_site_name",
+  materialOrderNotesHeader: "__material_order_notes",
   attendanceWorkersHeader: "__attendance_workers_json",
   workDateKeyHeader: "__work_date_key",
   memoRecordKeyHeader: "__memo_record_key",
@@ -130,7 +131,9 @@ const GCGL_REPORT_COLORS = Object.freeze({
   lightRed3: "#F4CCCC",
   lightOrange3: "#FCE5CD",
   darkRedBerry1: "#A61C00",
+  ganttInProgress: "#00FFFF",
   ganttToday: "#FFFF00",
+  ganttTaskStripe: "#F3F3F3",
   rememberedInput: "#FFF4CC",
   text: "#263238"
 });
@@ -731,7 +734,7 @@ function replaceSite_(spreadsheet, payload) {
         buildStoredRow_(
           siteId,
           row,
-          table.headers.length,
+          table.headers,
           payload.operationId,
           payload.sentAt
         )
@@ -794,7 +797,7 @@ function fullSync_(spreadsheet, payload) {
         buildStoredRow_(
           siteId,
           row,
-          table.headers.length,
+          table.headers,
           payload.operationId,
           payload.sentAt
         )
@@ -837,7 +840,7 @@ function syncChanged_(spreadsheet, payload) {
         buildStoredRow_(
           siteId,
           row,
-          table.headers.length,
+          table.headers,
           payload.operationId,
           payload.sentAt
         )
@@ -1553,7 +1556,7 @@ function applyUnifiedRowDeltas_(spreadsheet, tables, operationId, sentAt) {
       const storedRow = buildStoredRow_(
         requiredString_(row.siteId, table.key + ".upserts[].siteId"),
         row,
-        table.headers.length,
+        table.headers,
         operationId,
         sentAt
       );
@@ -1878,16 +1881,13 @@ function renderReportSheetsContents_(spreadsheet, tables, changedKeys, manualReb
           valuesByKey.worker_directory || []
         );
         renderWorkerAttendanceReport_(spreadsheet, table, valuesByKey[table.key], recordIdsByKey[table.key]);
-      } else if (
-        materialCatalogTable &&
-        ["material_summary", "material_orders"].indexOf(table.key) !== -1
-      ) {
+      } else if (usesMaterialCostReport_(table, materialCatalogTable)) {
         renderMaterialCostReport_(
           spreadsheet,
           table,
           valuesByKey[table.key],
           siteNames,
-          materialCatalogTable.sheetName,
+          materialCatalogTable && materialCatalogTable.sheetName,
           materialPriceContext,
           storedRowsByKey[table.key] || [],
           materialSummaryTable
@@ -2450,9 +2450,9 @@ function clearUnusedReportBorders_(sheet, ranges, maxRows, maxColumns) {
 
 function renderSiteOverviewReport_(spreadsheet, table, valuesByKey, recordIdsByKey, siteNames, materialSummaryTable, monthlyTable) {
   const siteIndex = reportSiteColumnIndex_(table.key);
-  const summaryColumn = 6;
-  const summaryColumnCount = 2;
-  const companyMemoColumnCount = summaryColumn + summaryColumnCount - 1;
+  const chartColumn = 3, recordColumn = 5, pendingColumn = 6, companyMemoColumnCount = 7;
+  const colors = {heading: "#DCEAF5", stripe: "#F3F6FA", pendingHeading: "#FAEBD4",
+    pendingBody: "#FFFCF6", pendingText: "#614725"};
   const monthlySourceColumn = companyMemoColumnCount + 1; // H：緊接 A～G 可見報表，不留空白欄。
   const monthlySourceWidth = monthlyTable ? monthlyTable.headers.length - 1 : 0;
   const oldMonthlySourceColumn = 24; // 舊版圖表來源從 X 開始。
@@ -2487,12 +2487,11 @@ function renderSiteOverviewReport_(spreadsheet, table, valuesByKey, recordIdsByK
 
   ensureSheetSize_(sheet, Math.max(siteNames.length * 12 + startRow, 10),
     Math.max(companyMemoColumnCount, monthlySourceWidth > 0 ? monthlySourceColumn + monthlySourceWidth - 1 : 0));
-  sheet.setColumnWidths(1, 2, 120);
-  sheet.setColumnWidth(3, 220);
-  sheet.setColumnWidth(4, 120);
-  sheet.setColumnWidth(5, 450);
-  sheet.setColumnWidth(summaryColumn, 330);
-  sheet.getRange(1, 1, 1, summaryColumn).merge()
+  sheet.setColumnWidths(1, 4, 180);
+  sheet.setColumnWidth(recordColumn, 360);
+  sheet.setColumnWidth(pendingColumn, 240);
+  sheet.setColumnWidth(companyMemoColumnCount, 120);
+  sheet.getRange(1, 1, 1, companyMemoColumnCount - 1).merge()
     .setValue(reportOverviewTitle_(spreadsheet))
     .setBackground(GCGL_REPORT_COLORS.navy)
     .setFontColor(GCGL_REPORT_COLORS.headerText)
@@ -2507,7 +2506,7 @@ function renderSiteOverviewReport_(spreadsheet, table, valuesByKey, recordIdsByK
 
   const attendanceText = buildTodayAttendanceSummary_(spreadsheet,
     valuesByKey.attendance || [], recordIdsByKey.attendance || [], valuesByKey.worker_directory || []);
-  sheet.getRange(2, 1, 1, summaryColumn).merge().setValue(attendanceText)
+  sheet.getRange(2, 1, 1, companyMemoColumnCount - 1).merge().setValue(attendanceText)
     .setFontFamily("Arial").setFontSize(11).setFontColor(GCGL_REPORT_COLORS.text)
     .setWrap(true).setHorizontalAlignment("left").setVerticalAlignment("middle");
   const attendanceLines = attendanceText.split("\n").reduce(function(total, line) {
@@ -2552,10 +2551,8 @@ function renderSiteOverviewReport_(spreadsheet, table, valuesByKey, recordIdsByK
       recordIdsByKey.memos || [],
       siteName, spreadsheet.getSpreadsheetTimeZone() || Session.getScriptTimeZone()
     );
-    const recordText = buildTodaySiteSummary_(spreadsheet, siteName, valuesByKey, pendingSiteItems);
-    const renderedLineCount = recordText.split("\n").reduce(function(count, line) {
-      return count + Math.max(1, Math.ceil(line.length / 35));
-    }, 0);
+    const recordText = buildTodaySiteSummary_(spreadsheet, siteName, valuesByKey);
+    const pendingText = pendingSiteItems.length ? pendingSiteItems.join("\n") : reportText_("無未完成項目");
     const metricLabels = [
       "承攬總價", "追加金額", "合計總價", "已計價", "計價進度", "施工進度", "總出工數"
     ];
@@ -2563,39 +2560,25 @@ function renderSiteOverviewReport_(spreadsheet, table, valuesByKey, recordIdsByK
       return [reportText_(label), index === 6 ? totalWork : (overviewRow[index + 1] === undefined ? "" : overviewRow[index + 1])];
     });
     metricRows.push([reportText_("材料成本"), 0], [reportText_("未填單價品項"), 0]);
-    const resourceRows = vendorTotals.map(function(vendor) {
-      return [vendor.name + " " + reportText_("累計出工數"), vendor.people];
-    });
-    // E 欄圖表高 250px；F:G 合併寬 450px，今日記錄按內容延長。
-    const blockRows = Math.max(10, metricRows.length, resourceRows.length,
-      Math.ceil(renderedLineCount * 17 / 28) + 1);
+    const resourceRows = vendorTotals.map(function(vendor) { return [vendor.name, vendor.people]; });
+    const rowHeight = 28;
+    const blockRows = Math.max(metricRows.length + 1 + resourceRows.length,
+      Math.ceil(reportTextFitHeight_(recordText, 360, 10) / rowHeight),
+      Math.ceil(reportTextFitHeight_(pendingText, 360, 10) / rowHeight));
     ensureSheetSize_(sheet, startRow + blockRows + 2,
-      Math.max(summaryColumn + summaryColumnCount - 1, monthlySourceColumn + monthlySourceWidth - 1));
+      Math.max(companyMemoColumnCount, monthlySourceColumn + monthlySourceWidth - 1));
     sheet.setRowHeight(startRow, 30);
-    sheet.setRowHeights(startRow + 1, blockRows, 28);
-    sheet.getRange(startRow, 1, 1, 4).merge()
-      .setValue(siteName)
-      .setBackground(GCGL_REPORT_COLORS.titleFill)
-      .setFontColor(GCGL_REPORT_COLORS.text)
-      .setFontFamily("Arial")
-      .setFontSize(14)
-      .setFontWeight("bold")
-      .setHorizontalAlignment("left")
-      .setVerticalAlignment("middle");
-    sheet.getRange(startRow, 5)
-      .setValue(reportText_("月份進度"))
-      .setBackground(GCGL_REPORT_COLORS.titleFill)
-      .setFontColor(GCGL_REPORT_COLORS.text)
-      .setFontFamily("Arial")
-      .setFontSize(11)
-      .setFontWeight("bold");
-    sheet.getRange(startRow, summaryColumn, 1, summaryColumnCount).merge()
-      .setValue(reportText_("今日工程記錄"))
-      .setBackground(GCGL_REPORT_COLORS.titleFill)
-      .setFontColor(GCGL_REPORT_COLORS.text)
-      .setFontFamily("Arial")
-      .setFontSize(11)
-      .setFontWeight("bold");
+    sheet.setRowHeights(startRow + 1, blockRows, rowHeight);
+    sheet.getRange(startRow, 1, 1, companyMemoColumnCount)
+      .setBackground(colors.heading).setFontColor(GCGL_REPORT_COLORS.navy)
+      .setFontFamily("Arial").setFontSize(11).setFontWeight("bold")
+      .setHorizontalAlignment("left").setVerticalAlignment("middle");
+    sheet.getRange(startRow, 1, 1, 2).merge().setValue(reportLiteralCell_(siteName)).setFontSize(14);
+    sheet.getRange(startRow, chartColumn, 1, 2).merge().setValue(reportText_("月份進度"));
+    sheet.getRange(startRow, recordColumn).setValue(reportText_("今日工程記錄"));
+    sheet.getRange(startRow, pendingColumn, 1, 2).merge()
+      .setValue(reportText_("未完成項目") + "：")
+      .setBackground(colors.pendingHeading).setFontColor(colors.pendingText);
 
     const metricRange = sheet.getRange(startRow + 1, 1, metricRows.length, 2)
       .setValues(metricRows)
@@ -2610,16 +2593,24 @@ function renderSiteOverviewReport_(spreadsheet, table, valuesByKey, recordIdsByK
     sheet.getRange(startRow + 5, 2, 2, 1).setNumberFormat("0%");
     sheet.getRange(startRow + 7, 2).setNumberFormat("#,##0.########");
 
+    const resourceHeadingRow = startRow + metricRows.length + 1;
+    const resourceHeading = sheet.getRange(resourceHeadingRow, 1, 1, 4).merge()
+      .setValue(reportText_("累計出工數") + "：").setBackground(colors.heading)
+      .setFontColor(GCGL_REPORT_COLORS.navy).setFontFamily("Arial").setFontSize(10)
+      .setFontWeight("bold").setVerticalAlignment("middle");
+    frame(resourceHeading, false);
     if (resourceRows.length > 0) {
-      const resourceRange = sheet.getRange(startRow + 1, 3, resourceRows.length, 2)
-        .setValues(resourceRows)
-        .setFontColor(GCGL_REPORT_COLORS.text)
-        .setFontFamily("Arial")
-        .setFontSize(10)
-        .setVerticalAlignment("middle");
+      const firstVendorRow = resourceHeadingRow + 1;
+      const resourceRange = sheet.getRange(firstVendorRow, 1, resourceRows.length, 2)
+        .setValues(resourceRows.map(function(row) { return [reportLiteralCell_(row[0]), row[1]]; }))
+        .setBackgrounds(resourceRows.map(function(_, index) {
+          return Array(2).fill(index % 2 === 0 ? colors.stripe : GCGL_REPORT_COLORS.firstRow);
+        }))
+        .setFontColor(GCGL_REPORT_COLORS.text).setFontFamily("Arial")
+        .setFontSize(10).setVerticalAlignment("middle");
       frame(resourceRange, true);
-      sheet.getRange(startRow + 1, 3, resourceRows.length, 1).setFontWeight("bold").setWrap(true);
-      sheet.getRange(startRow + 1, 4, resourceRows.length, 1)
+      sheet.getRange(firstVendorRow, 1, resourceRows.length, 1).setFontWeight("bold").setWrap(true);
+      sheet.getRange(firstVendorRow, 2, resourceRows.length, 1)
         .setHorizontalAlignment("right").setNumberFormat("#,##0.########");
     }
     const costCell = sheet.getRange(startRow + 8, 2).setNumberFormat("#,##0.##");
@@ -2640,11 +2631,10 @@ function renderSiteOverviewReport_(spreadsheet, table, valuesByKey, recordIdsByK
       missingPriceCell.setValue(unpricedItemCount);
     }
 
-    for (let index = 0; index < Math.max(metricRows.length, resourceRows.length); index++) {
-      if (index % 2 === 1) sheet.getRange(startRow + index + 1, 1, 1, 4)
-        .setBackground(GCGL_REPORT_COLORS.secondRow);
-    }
-    const chartArea = sheet.getRange(startRow + 1, 5, blockRows, 1)
+    metricRange.setBackgrounds(metricRows.map(function(_, index) {
+      return Array(2).fill(index % 2 === 1 ? colors.stripe : GCGL_REPORT_COLORS.firstRow);
+    }));
+    const chartArea = sheet.getRange(startRow + 1, chartColumn, metricRows.length, 2)
       .setBackground(GCGL_REPORT_COLORS.firstRow);
     frame(chartArea, false);
     const chartResult = insertSiteMonthlyProgressChart_(
@@ -2659,7 +2649,7 @@ function renderSiteOverviewReport_(spreadsheet, table, valuesByKey, recordIdsByK
         .setFontColor(GCGL_REPORT_COLORS.text)
         .setHorizontalAlignment("center").setVerticalAlignment("middle");
     }
-    const recordRange = sheet.getRange(startRow + 1, summaryColumn, blockRows, summaryColumnCount).merge()
+    const recordRange = sheet.getRange(startRow + 1, recordColumn, blockRows, 1).merge()
       .setValue(recordText)
       .setBackground(GCGL_REPORT_COLORS.firstRow)
       .setFontColor(GCGL_REPORT_COLORS.text)
@@ -2669,6 +2659,11 @@ function renderSiteOverviewReport_(spreadsheet, table, valuesByKey, recordIdsByK
       .setHorizontalAlignment("left")
       .setVerticalAlignment("top");
     frame(recordRange, false);
+    const pendingRange = sheet.getRange(startRow + 1, pendingColumn, blockRows, 2).merge()
+      .setValue(reportLiteralCell_(pendingText)).setBackground(colors.pendingBody).setFontColor(colors.pendingText)
+      .setFontFamily("Arial").setFontSize(10).setWrap(true)
+      .setHorizontalAlignment("left").setVerticalAlignment("top");
+    frame(pendingRange, false);
     startRow += blockRows + 3;
   });
   clearUnusedReportBorders_(sheet, frames.map(function(item) { return item.range; }));
@@ -2849,7 +2844,7 @@ function pendingMemoContent_(row) {
       }).join("\n").trim();
 }
 
-function buildTodaySiteSummary_(spreadsheet, siteName, valuesByKey, pendingSiteItems) {
+function buildTodaySiteSummary_(spreadsheet, siteName, valuesByKey) {
   const timezone = spreadsheet.getSpreadsheetTimeZone() || Session.getScriptTimeZone();
   const todayKey = Utilities.formatDate(new Date(), timezone, "yyyy-MM-dd");
   function todayRows(key) {
@@ -2903,9 +2898,6 @@ function buildTodaySiteSummary_(spreadsheet, siteName, valuesByKey, pendingSiteI
       const status = reportStatus_(optionalString_(row[5]));
       return item + " × " + quantity + (status ? "（" + status + "）" : "");
     })));
-  }
-  if (pendingSiteItems && pendingSiteItems.length > 0) {
-    addPart([reportText_("未完成項目") + "："].concat(pendingSiteItems));
   }
   return parts.length > 0
     ? parts.join("\n\n")
@@ -3013,9 +3005,9 @@ function insertSiteMonthlyProgressChart_(sheet, table, values, siteName, chartRo
   builder.addRange(sheet.getRange(sourceRow, sourceColumn, source.length, headers.length));
   builder.setNumHeaders(1);
   builder.setHiddenDimensionStrategy(Charts.ChartHiddenDimensionStrategy.SHOW_BOTH);
-  builder.setPosition(chartRow, 5, 5, 5);
-  builder.setOption("width", 430);
-  builder.setOption("height", 250);
+  builder.setPosition(chartRow, 3, 4, 8);
+  builder.setOption("width", 352);
+  builder.setOption("height", 212);
   builder.setOption("legend", { position: "top" });
   builder.setOption("colors", [GCGL_REPORT_COLORS.blue, GCGL_REPORT_COLORS.red]);
   builder.setOption("lineWidth", 3);
@@ -3466,7 +3458,7 @@ function ensureGCGLMemoryForWrite_(spreadsheet) {
   kinds.forEach(function(kind) {
     const block = GCGL_MEMORY_BLOCKS[kind];
     [block.headers].concat(sources[kind]).forEach(function(row, index) {
-      row.forEach(function(value, column) { matrix[index][block.column - 1 + column] = materialCatalogCellText_(value); });
+      row.forEach(function(value, column) { matrix[index][block.column - 1 + column] = reportLiteralCell_(value); });
     });
   });
   if (catalogLinks && sources.materials.length) {
@@ -3546,7 +3538,7 @@ function writeGCGLMemoryRows_(spreadsheet, sheet, kind, rows, changed) {
     while (end < indexes.length && indexes[end] === indexes[end - 1] + 1) end++;
     const start = indexes[cursor], range = sheet.getRange(start + 2, block.column, end - cursor, width);
     if (kind === "workers") range.setNumberFormat("@");
-    range.setValues(rows.slice(start, start + end - cursor).map(function(row) { return row.map(materialCatalogCellText_); }));
+    range.setValues(rows.slice(start, start + end - cursor).map(function(row) { return row.map(reportLiteralCell_); }));
     cursor = end;
   }
   // 持鎖完成寫入，再讓下一個編輯事件讀取該區塊。
@@ -4390,7 +4382,7 @@ function renderMaterialCatalogReport_(spreadsheet, table, values, recordIds) {
     existingRows = ordered.concat(Array.from(byId.values()));
   }
   const outputRows = mergeMaterialCatalogRows_(values, recordIds, existingRows).map(function(row) {
-    return [row[0], materialCatalogCellText_(row[1]), materialCatalogCellText_(row[2]),
+    return [row[0], reportLiteralCell_(row[1]), reportLiteralCell_(row[2]),
       rememberedInputDisplay_(row[3], "請填入單價")];
   });
 
@@ -4482,7 +4474,7 @@ function renderMaterialCatalogReport_(spreadsheet, table, values, recordIds) {
   finishGeneratedReportGrid_(sheet, Math.max(newEnd, firstDataRow), width);
 }
 
-function materialCatalogCellText_(value) {
+function reportLiteralCell_(value) {
   return typeof value === "string" && /^[=']/.test(value) ? "'" + value : value;
 }
 
@@ -4531,34 +4523,63 @@ function mergeMaterialCatalogRows_(values, recordIds, existingRows) {
 }
 
 /** 材料統計可覆寫案場單價；材料訂購按隱藏識別鍵引用，不依賴顯示列號。 */
+function usesMaterialCostReport_(table, catalog) {
+  return table.key === "material_orders" || (table.key === "material_summary" && Boolean(catalog));
+}
+
 function renderMaterialCostReport_(spreadsheet, table, values, siteNames, priceSheetName,
     priceContext, storedRows, summaryTable, lockAlreadyHeld) {
-  if (table.key === "material_summary") captureMaterialSummaryPrices_(spreadsheet, [table]);
-  const catalogLayout = materialCatalogLayout_(spreadsheet.getSheetByName(priceSheetName));
-  const context = priceContext || buildMaterialPriceContext_(spreadsheet,
-    {sheetName: priceSheetName}, [], []);
-  let identities = materialReportPriceIdentities_(table, values, storedRows || [], context);
-  saveMaterialPriceEntries_(spreadsheet, identities.map(function(identity) {
-    return [identity.key, identity.catalogId, identity.category, identity.item];
-  }), lockAlreadyHeld);
+  const isSummary = table.key === "material_summary";
+  if (isSummary) captureMaterialSummaryPrices_(spreadsheet, [table]);
+  const notesIndex = isSummary ? -1 : table.headers.indexOf(GCGL_CONFIG.materialOrderNotesHeader);
+  const orderNotes = notesIndex < 0 ? [] : values.map(function(row) {
+    return reportLiteralCell_(optionalString_(row[notesIndex]));
+  });
+  if (notesIndex >= 0) {
+    table = reportTableWithoutColumn_(table, notesIndex);
+    values = values.map(function(row) { return withoutArrayIndex_(row, notesIndex); });
+  }
+  const catalogLayout = priceSheetName && materialCatalogLayout_(spreadsheet.getSheetByName(priceSheetName));
+  let identities = [];
+  if (priceSheetName) {
+    const context = priceContext || buildMaterialPriceContext_(spreadsheet, {sheetName: priceSheetName}, [], []);
+    identities = materialReportPriceIdentities_(table, values, storedRows || [], context);
+    saveMaterialPriceEntries_(spreadsheet, identities.map(function(identity) {
+      return [identity.key, identity.catalogId, identity.category, identity.item];
+    }), lockAlreadyHeld);
+  }
   const selectedSite = selectedSiteForReport_(table.key, siteNames);
+  const mergedRecordLayout = usesMergedRecordLayout_(table);
   const selectedRows = selectReportRows_(table, values, (storedRows || []).map(function(row) { return row[1]; }), selectedSite);
-  if (usesMergedRecordLayout_(table)) {
+  if (mergedRecordLayout) {
     identities = selectedRows.indexes.map(function(index) { return identities[index]; });
     values = selectedRows.values;
   }
-  const isSummary = table.key === "material_summary";
+  // 舊版訂單的價格欄位置照舊；備註至少從 J 欄開始，成本識別欄放在其後。
+  const orderPadding = Array(isSummary ? 0 : Math.max(0, 7 - table.headers.length)).fill("");
+  const noteHeaders = isSummary ? [] : orderPadding.concat(["備註"]);
+  const keyColumn = table.headers.length + 3 + noteHeaders.length;
   const sheet = prepareReportSheet_(spreadsheet, table.sheetName, {
-    hiddenColumns: [table.headers.length + 3, isSummary ? 3 : 2], visibleColumns: table.headers.length + 2
+    hiddenColumns: [keyColumn, isSummary ? 3 : 2], visibleColumns: keyColumn - 1
   });
-  const headers = table.headers.concat(["單價", "小計",
-    GCGL_CONFIG.materialPriceKeyHeader, GCGL_CONFIG.materialCatalogIdHeader],
+  const headers = table.headers.concat(["單價", "小計"], noteHeaders,
+    [GCGL_CONFIG.materialPriceKeyHeader, GCGL_CONFIG.materialCatalogIdHeader],
     isSummary ? [GCGL_CONFIG.materialSiteNameHeader] : []);
-  const widths = (table.widths || []).concat([110, 130, 180, 180], isSummary ? [180] : []);
-  const formats = (table.formats || []).concat(["#,##0.##", "#,##0.##", "@", "@"], isSummary ? ["@"] : []);
+  const widths = table.headers.map(function(_, column) { return (table.widths || [])[column]; }).concat([110, 130],
+    isSummary ? [] : orderPadding.map(function() { return 70; }).concat([240]),
+    [180, 180], isSummary ? [180] : []);
+  const formats = table.headers.map(function(_, column) { return (table.formats || [])[column]; })
+    .concat(["#,##0.##", "#,##0.##"], noteHeaders.map(function() { return "@"; }),
+      ["@", "@"], isSummary ? ["@"] : []);
   const bodyRows = values.length > 0
     ? reportDisplayRows_(table, values).map(function(row, index) {
-        return row.concat(["", "", identities[index].key, identities[index].catalogId], isSummary ? [values[index][0]] : []);
+        const sourceIndex = mergedRecordLayout ? selectedRows.indexes[index] : index;
+        const noteCells = isSummary ? [] : orderPadding.concat([orderNotes[sourceIndex] || ""]);
+        const identity = identities[index];
+        return Array.from({length: table.headers.length}, function(_, column) {
+          return row[column] === undefined ? "" : row[column];
+        }).concat(["", ""], noteCells, [identity ? identity.key : "", identity ? identity.catalogId : ""],
+          isSummary ? [values[index][0]] : []);
       })
     : [headers.map(function() { return ""; })];
   const tableBlock = writeReportTableBlock_(
@@ -4571,8 +4592,8 @@ function renderMaterialCostReport_(spreadsheet, table, values, siteNames, priceS
     formats
   );
 
-  if (values.length > 0) {
-    const quantityColumn = table.key === "material_summary" ? 4 : 5;
+  if (values.length > 0 && priceSheetName) {
+    const quantityColumn = isSummary ? 4 : 5;
     const priceColumn = table.headers.length + 1;
     const subtotalColumn = priceColumn + 1;
     const priceFormulas = [];
@@ -4582,7 +4603,7 @@ function renderMaterialCostReport_(spreadsheet, table, values, siteNames, priceS
       const quantityCell = "$" + reportColumnLetter_(quantityColumn) + rowNumber;
       const priceCell = "$" + reportColumnLetter_(priceColumn) + rowNumber;
       priceFormulas.push([materialReportPriceFormula_(table, rowNumber, priceSheetName, summaryTable,
-        catalogLayout && catalogLayout.horizontal)]);
+        catalogLayout && catalogLayout.horizontal, keyColumn)]);
       subtotalFormulas.push([
         "=IF(OR(" + priceCell + "=\"\"," + quantityCell + "=\"\"),\"\"," +
           quantityCell + "*" + priceCell + ")"
@@ -4597,7 +4618,7 @@ function renderMaterialCostReport_(spreadsheet, table, values, siteNames, priceS
     }
   }
 
-  if (usesMergedRecordLayout_(table)) {
+  if (mergedRecordLayout) {
     mergeReportRecordCells_(sheet, table, values, selectedRows.recordIds, 4);
   } else if (isSummary) {
     mergeReportLabelColumn_(sheet, values, 0, [], 4);
@@ -4617,7 +4638,7 @@ function renderMaterialCostReport_(spreadsheet, table, values, siteNames, priceS
   }
   applyReportSiteFilter_(sheet, table, selectedSite);
   sheet.setFrozenRows(3);
-  fitReportRowHeights_(sheet, 3, bodyRows.length + 1, 1, table.headers.length + 2, false);
+  fitReportRowHeights_(sheet, 3, bodyRows.length + 1, 1, keyColumn - 1, false);
   finishGeneratedReportGrid_(sheet, tableBlock.endRow, Math.max(tableBlock.endColumn, isSummary ? 8 : 1));
 }
 
@@ -4735,9 +4756,10 @@ function materialPriceCriterion_(cell) {
   return 'SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(' + cell + ',"~","~~"),"*","~*"),"?","~?")';
 }
 
-function materialReportPriceFormula_(table, row, priceSheetName, summaryTable, horizontalCatalog) {
-  const key = "$" + reportColumnLetter_(table.headers.length + 3) + row;
-  const catalogId = "$" + reportColumnLetter_(table.headers.length + 4) + row;
+function materialReportPriceFormula_(table, row, priceSheetName, summaryTable, horizontalCatalog,
+    keyColumn = table.headers.length + 3) {
+  const key = "$" + reportColumnLetter_(keyColumn) + row;
+  const catalogId = "$" + reportColumnLetter_(keyColumn + 1) + row;
   const criterion = materialPriceCriterion_(key);
   const catalog = quoteSheetNameForFormula_(priceSheetName);
   const saved = quoteSheetNameForFormula_(GCGL_CONFIG.memorySheetName);
@@ -4957,11 +4979,13 @@ function refreshSelectedReport_(spreadsheet, tables, table) {
       ids[item.key] = rows.map(function(row) { return row[1]; });
     });
     const names = collectReportSiteNames_(tables, values);
-    if (table.key === "material_orders" && tables.some(function(item) { return item.key === "material_catalog"; })) {
+    if (table.key === "material_orders") {
       const catalog = tables.find(function(item) { return item.key === "material_catalog"; });
-      const context = buildMaterialPriceContext_(spreadsheet, catalog, values.material_catalog || [], ids.material_catalog || [], stored);
+      const context = catalog && buildMaterialPriceContext_(spreadsheet, catalog,
+        values.material_catalog || [], ids.material_catalog || [], stored);
       renderMaterialCostReport_(spreadsheet, table, values[table.key] || [], names,
-        catalog.sheetName, context, stored[table.key] || [], tables.find(function(item) { return item.key === "material_summary"; }), true);
+        catalog && catalog.sheetName, context, stored[table.key] || [],
+        tables.find(function(item) { return item.key === "material_summary"; }), true);
     } else {
       renderFlatReport_(spreadsheet, table, values[table.key] || [], names, ids[table.key] || []);
     }
@@ -5031,6 +5055,17 @@ function constructionGanttFloor_(value) {
   if (text === "RF") return {kind: "R", level: 1};
   const match = /^([BR]?)([1-9]\d*)F$/.exec(text);
   return match ? {kind: match[1], level: Number(match[2])} : null;
+}
+
+/** 樓層由高到低：屋突、地上、地下；自訂區域放最後。 */
+function compareConstructionGanttFloors_(left, right) {
+  const a = constructionGanttFloor_(left), b = constructionGanttFloor_(right);
+  const order = {B: 0, "": 1, R: 2};
+  if (a && b) {
+    return order[b.kind] - order[a.kind] || (a.kind === "B" ? a.level - b.level : b.level - a.level);
+  }
+  if (a || b) return a ? -1 : 1;
+  return left.localeCompare(right, undefined, {numeric: true});
 }
 
 function constructionGanttShortDate_(key) {
@@ -5134,8 +5169,8 @@ function constructionGanttRows_(table, values, logs, timezone, today) {
     return row;
   }).sort(function(a, b) {
     return Number(!constructionGanttHasBar_(a)) - Number(!constructionGanttHasBar_(b)) ||
-      a.site.localeCompare(b.site) || a.vendor.localeCompare(b.vendor) ||
-      a.task.localeCompare(b.task, undefined, {numeric: true}) || a.floor.localeCompare(b.floor, undefined, {numeric: true});
+      a.site.localeCompare(b.site) || a.task.localeCompare(b.task, undefined, {numeric: true}) ||
+      compareConstructionGanttFloors_(a.floor, b.floor) || a.vendor.localeCompare(b.vendor);
   });
 }
 
@@ -5170,7 +5205,7 @@ function constructionGanttAxis_(rows, today) {
   const dailyStart = today ? dayOf(today) - 21 : start;
   if (today) {
     start = Math.min(start, dailyStart);
-    last = Math.max(last, dayOf(constructionGanttShiftMonth_(today, 3)));
+    last = Math.max(last, dayOf(constructionGanttShiftMonth_(today, 2)));
   }
   if (!Number.isFinite(start)) return {dates: [], pastWeeks: 0, dayCount: 0, weekWidth: 320, dayWidth: 18};
 
@@ -5313,41 +5348,48 @@ function renderConstructionGanttReport_(spreadsheet, targetSheet, site, rows, to
     return {row: row, end: end, labelColumn: labelColumn};
   });
   const monthRow = 2, dateRow = 3, firstDataRow = dateRow + 1;
-  const timeline = 3, lastColumn = timeline + span - 1;
+  const timeline = 3, firstTimelineIndex = timeline - 1, lastColumn = firstTimelineIndex + span;
   const display = [], fills = [], notes = [];
   // 施工廠商和工項都是使用者輸入的文字，避免開頭的 '=' 被試算表當成公式。
   function cellText(text) { return /^[=']/.test(text) ? "'" + text : text; }
-  function addLane(vendor, task = "") {
+  function addLane(vendor, task = "", background = GCGL_REPORT_COLORS.firstRow) {
     display.push([cellText(vendor), cellText(task)].concat(Array(span).fill("")));
-    fills.push(Array(span).fill(GCGL_REPORT_COLORS.firstRow));
+    fills.push(Array(lastColumn).fill(background));
     notes.push(Array(span).fill(null));
     return display.length - 1;
   }
   function addLabel(lane, start, text) {
-    display[lane][timeline - 1 + start] = cellText(text);
+    display[lane][firstTimelineIndex + start] = cellText(text);
   }
-  let shownUndated = false;
+  let shownUndated = false, previousTask = null, shadedTask = false;
   plans.forEach(function(plan) {
     const row = plan.row;
     const hasBar = plan.end >= 0;
     if (!hasBar && !shownUndated && axis.dates.length) {
       const heading = addLane("");
       addLabel(heading, 0, reportText_("未開始／無記錄日期"));
-      fills[heading].fill(GCGL_REPORT_COLORS.secondRow);
+      fills[heading].fill(GCGL_REPORT_COLORS.secondRow, firstTimelineIndex);
       shownUndated = true;
+      previousTask = null;
+      shadedTask = false;
     }
-    const lane = addLane(row.vendor, row.task);
+    if (row.task && row.task !== previousTask) {
+      shadedTask = !shadedTask;
+      previousTask = row.task;
+    }
+    const background = row.task && shadedTask ? GCGL_REPORT_COLORS.ganttTaskStripe : GCGL_REPORT_COLORS.firstRow;
+    const lane = addLane(row.vendor, row.task, background);
     if (hasBar) {
       const start = axis.index(row.first || row.last), end = plan.end;
-      const fill = row.stage === "已完成" ? GCGL_REPORT_COLORS.lightRed3 : GCGL_REPORT_COLORS.titleFill;
-      fills[lane].fill(fill, start, end + 1);
+      const fill = row.stage === "已完成" ? GCGL_REPORT_COLORS.lightRed3 : GCGL_REPORT_COLORS.ganttInProgress;
+      fills[lane].fill(fill, firstTimelineIndex + start, firstTimelineIndex + end + 1);
       notes[lane][end] = row.first ? [row.first, row.last].filter(function(date, i, pair) {
         return i === 0 || date !== pair[0];
       }).map(constructionGanttShortDate_).join(" – ")
         : reportText_("僅能確認最後記錄日") + " " + constructionGanttShortDate_(row.last);
     }
     addLabel(lane, plan.labelColumn, row.label);
-    if (row.hasToday) fills[lane][todayColumn] = GCGL_REPORT_COLORS.ganttToday;
+    if (row.hasToday) fills[lane][firstTimelineIndex + todayColumn] = GCGL_REPORT_COLORS.ganttToday;
   });
   if (!display.length) {
     addLabel(addLane(""), 0, emptyLabel);
@@ -5362,10 +5404,22 @@ function renderConstructionGanttReport_(spreadsheet, targetSheet, site, rows, to
     .setVerticalAlignment("middle").setWrap(true);
   sheet.getRange(firstDataRow, 1, display.length, timeline - 1).setNumberFormat("@");
   sheet.getRange(firstDataRow, timeline, display.length, span).setNumberFormat("@")
-    .setHorizontalAlignment("left").setBackgrounds(fills).setNotes(notes);
-  sheet.getRange(firstDataRow, 1, display.length, lastColumn).setValues(display);
-  mergeReportLabelColumn_(sheet, display, 0, [], firstDataRow);
-  mergeReportLabelColumn_(sheet, display, 1, [0], firstDataRow);
+    .setHorizontalAlignment("left").setNotes(notes);
+  sheet.getRange(firstDataRow, 1, display.length, lastColumn).setBackgrounds(fills).setValues(display);
+  // 廠商欄限定在同一工項內，工項欄可跨廠商合併。
+  mergeReportLabelColumn_(sheet, display, 0, [1], firstDataRow);
+  mergeReportLabelColumn_(sheet, display, 1, [], firstDataRow);
+  // 樓層分隔只畫在同一廠商、同一工項的時間軸內，工項與廠商框線維持實線。
+  for (let start = 0, end = 1; end <= display.length; end++) {
+    const [vendor, task] = display[start];
+    if (end < display.length && task && sameReportText_(vendor, display[end][0]) &&
+        sameReportText_(task, display[end][1])) continue;
+    if (task && end - start > 1) {
+      sheet.getRange(firstDataRow + start, timeline, end - start, span)
+        .setBorder(null, null, null, null, null, true, GCGL_REPORT_COLORS.border, SpreadsheetApp.BorderStyle.DASHED);
+    }
+    start = end;
+  }
   sheet.getRange(dateRow, 2, display.length + 1, 1)
     .setBorder(null, true, null, true, null, null, GCGL_REPORT_COLORS.border, SpreadsheetApp.BorderStyle.SOLID);
   const header = sheet.getRange(dateRow, 1, 1, lastColumn);
@@ -5380,7 +5434,7 @@ function renderConstructionGanttReport_(spreadsheet, targetSheet, site, rows, to
     if (count) sheet.setColumnWidths(nextColumn, count, width);
     nextColumn += count;
   });
-  const labelWidths = [180, 90];
+  const labelWidths = [180, 180];
   sheet.setColumnWidth(1, labelWidths[0]);
   sheet.setColumnWidth(2, labelWidths[1]);
   sheet.getRange(1, 1).setNumberFormat("@")
@@ -5418,7 +5472,7 @@ function renderConstructionGanttReport_(spreadsheet, targetSheet, site, rows, to
   fitReportRowHeights_(sheet, firstDataRow, display.length, 1, timeline - 1, false, false, labelWidths);
   sheet.getRange(dateRow, timeline, display.length + 1, span).setWrapStrategy(SpreadsheetApp.WrapStrategy.OVERFLOW);
   sheet.setFrozenRows(dateRow);
-  sheet.setFrozenColumns(1);
+  sheet.setFrozenColumns(2);
   finishGeneratedReportGrid_(sheet, lastRow, lastColumn);
 }
 
@@ -5782,7 +5836,7 @@ function renderCombinedPricingReport_(spreadsheet, tables, values, ids) {
   const summaryHeaders = ["層級", "名稱", "類型", "契約金額", "累計已計價", "計價進度", "最後計價日"].map(reportText_);
   function literal(value) {
     if (value == null) return "";
-    return typeof value === "string" && /^[=']/.test(value) ? "'" + value : value;
+    return reportLiteralCell_(value);
   }
   function add(kind, row) {
     const cells = Array.from({length: width}, function(_, index) {
@@ -5798,7 +5852,8 @@ function renderCombinedPricingReport_(spreadsheet, tables, values, ids) {
       const contractStart = entries.length + 1;
       const fields = group.fields;
       const identity = [reportText_(fields[1]), fields[2], reportText_(fields[3])];
-      add("contract", [fields[4] || reportText_("未命名計價表")]);
+      const vendorName = fields[1] === "施工廠商" ? optionalString_(fields[2]).trim() : "";
+      add("contract", [optionalString_(fields[4]).trim() || vendorName || reportText_("未命名計價表")]);
       if (group.summaries.length) {
         add("summaryHeader", summaryHeaders);
         group.summaries.forEach(function(summary) {
@@ -5882,7 +5937,8 @@ function renderCombinedPricingReport_(spreadsheet, tables, values, ids) {
     sheet.getRange(block.first, 1).setNumberFormat("@").setValue(literal(block.siteName));
     label.setBackground(GCGL_REPORT_COLORS.secondRow).setFontFamily("Arial")
       .setFontColor(GCGL_REPORT_COLORS.navy).setFontWeight("bold").setWrap(true)
-      .setHorizontalAlignment("center").setVerticalAlignment("middle");
+      .setHorizontalAlignment("center").setVerticalAlignment("middle")
+      .setBorder(true, true, true, true, false, false, GCGL_REPORT_COLORS.border, SpreadsheetApp.BorderStyle.SOLID);
     sheet.getRange(block.first, reportColumn, block.count, width)
       .setBorder(true, true, true, true, false, false, GCGL_REPORT_COLORS.border, SpreadsheetApp.BorderStyle.SOLID);
   });
@@ -6499,10 +6555,14 @@ function validateTables_(rawTables, rowsContainSiteId, allowsPartial) {
   return tables;
 }
 
-function buildStoredRow_(siteId, row, visibleColumnCount, operationId, fallbackUpdatedAt) {
+function buildStoredRow_(siteId, row, headers, operationId, fallbackUpdatedAt) {
   const recordId = requiredString_(row.recordId, "row.recordId");
-  const values = row.values.map(sanitizeCellValue_);
-  if (values.length !== visibleColumnCount) {
+  // 訂單備註包含在 JSON 儲存格內，保留原文，到輸出 J 欄時才逸出前導字元。
+  const values = row.values.map(function(value, index) {
+    return headers[index] === GCGL_CONFIG.materialOrderNotesHeader && typeof value === "string"
+      ? value : sanitizeCellValue_(value);
+  });
+  if (values.length !== headers.length) {
     throw new Error("recordId " + recordId + " 的資料欄位數量不正確。");
   }
   return [
